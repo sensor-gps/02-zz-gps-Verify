@@ -1,6 +1,6 @@
 ﻿"""GPS iTOW/PVT 对齐与延迟分析 GUI。
 
-依赖: Python 3, matplotlib；读取 ULog 真值还需要 pyulog (pip install pyulog)。
+依赖: Python 3, numpy, matplotlib；读取 ULog 真值还需要 pyulog。
 运行: python gps_delay_analyzer.py
 """
 from __future__ import annotations
@@ -522,16 +522,69 @@ class App(tk.Tk):
         self.fusion_frame=tk.StringVar(value='local')
         self.north_confirmed=tk.BooleanVar(value=True)
         self.anchor_boot=tk.StringVar(); self.anchor_tow=tk.StringVar()
-        self.load_history(); self.protocol('WM_DELETE_WINDOW',self.on_close)
+        self.load_history(); self.build_overview(); self.protocol('WM_DELETE_WINDOW',self.on_close)
+    def build_overview(self):
+        from pylib.project_report import PROJECTS
+        self.list.insert('end','统筹项目')
+        self.overview_area=ttk.Frame(self)
+        area=self.overview_area
+        self.overview_ref=tk.StringVar(value=self.ref.get())
+        self.overview_gps=[tk.StringVar(value=v.get()) for v in self.gps]
+        self.overview_eph=tk.StringVar(value=self.eph_path.get())
+        for row,(label,var) in enumerate([('ULog 真值文件',self.overview_ref),*[(f'GPS {i+1} 原始文件',v) for i,v in enumerate(self.overview_gps)],('RTCM 星历检测文件',self.overview_eph)]):
+            ttk.Label(area,text=label).grid(row=row,column=0,sticky='w',pady=5)
+            ttk.Entry(area,textvariable=var,width=85).grid(row=row,column=1,sticky='ew')
+            ttk.Button(area,text='选择',command=lambda v=var:self.pick(v)).grid(row=row,column=2,padx=6)
+        options=ttk.Frame(area);options.grid(row=5,column=0,columnspan=3,sticky='w',pady=8)
+        for label,var in [('对齐容差(ms)',self.tol),('固定 yaw_diff(°)',self.yaw_diff),('相对精度滑窗(s)',self.relative_window),('匹配容差(ms)',self.relative_tolerance)]:
+            ttk.Label(options,text=label).pack(side='left');ttk.Entry(options,textvariable=var,width=8).pack(side='left',padx=5)
+        ttk.Checkbutton(options,text='估计 yaw_diff',variable=self.estimate_yaw).pack(side='left')
+        ttk.Checkbutton(options,text='时延补偿(NE)',variable=self.accuracy_compensate).pack(side='left')
+        checks=ttk.LabelFrame(area,text='选择测试项目（每项独立勾选）');checks.grid(row=6,column=0,columnspan=3,sticky='ew',pady=8)
+        self.overview_checks={}
+        for i,(key,label) in enumerate(PROJECTS.items()):
+            var=tk.BooleanVar(value=key not in ('ephemeris','sanitize'));self.overview_checks[key]=var
+            ttk.Checkbutton(checks,text=label,variable=var).grid(row=i//3,column=i%3,sticky='w',padx=12,pady=5)
+        ttk.Label(area,text='导出到程序目录 output 文件夹。各项目复用原分析算法；单项失败会在报告中注明，其余项目继续。\nRTCM 项目需填写含 RTCM 的文件；脱敏项目额外生成精简 ULog。').grid(row=7,column=0,columnspan=3,sticky='w')
+        self.overview_button=ttk.Button(area,text='分析并导出 Markdown 报告',command=self.run_overview)
+        self.overview_button.grid(row=8,column=1,sticky='e',pady=8)
+        self.overview_log=tk.Text(area,height=18,wrap='word');self.overview_log.grid(row=9,column=0,columnspan=3,sticky='nsew')
+        area.columnconfigure(1,weight=1);area.rowconfigure(9,weight=1)
+    def run_overview(self):
+        if not self.clear_previous_results():return
+        try:
+            selected=[key for key,var in self.overview_checks.items() if var.get()]
+            if not selected:raise ValueError('请至少勾选一个测试项目')
+            kwargs=dict(selected=selected,gps_paths=[v.get().strip() for v in self.overview_gps],
+                        reference_path=self.overview_ref.get().strip(),ephemeris_path=self.overview_eph.get().strip(),
+                        tolerance=float(self.tol.get()),yaw_diff=parse_optional_float(self.yaw_diff.get(),'固定 yaw_diff'),
+                        estimate_yaw=self.estimate_yaw.get(),compensate=self.accuracy_compensate.get(),
+                        window=float(self.relative_window.get()),relative_tolerance=float(self.relative_tolerance.get()))
+        except Exception as exc:messagebox.showerror('统筹项目',str(exc));return
+        for target,source in zip(self.gps,self.overview_gps):target.set(source.get())
+        self.ref.set(self.overview_ref.get());self.eph_path.set(self.overview_eph.get());self.save_history()
+        self._overview_running=True;self.overview_button.configure(state='disabled');self.overview_log.delete('1.0','end')
+        def progress(message):
+            self.after(0,lambda msg=message:(self.overview_log.insert('end',msg+'\n'),self.overview_log.see('end')))
+        def finish():
+            self._overview_running=False;self.overview_button.configure(state='normal')
+        def worker():
+            try:
+                from pylib.project_report import generate
+                path=generate(**kwargs,progress=progress)
+                progress('报告已生成：'+str(path))
+            except Exception as exc:progress('导出失败：'+str(exc))
+            finally:self.after(0,finish)
+        threading.Thread(target=worker,daemon=True).start()
     def select_project(self,event=None):
         selection=self.list.curselection()
         if not selection: return
-        for area in (self.project_area,self.eph_area,self.cno_area,self.accuracy_area,self.sanitize_area,self.relative_area,self.sacc_area): area.pack_forget()
-        area=(self.project_area,self.eph_area,self.cno_area,self.accuracy_area,self.sanitize_area,self.relative_area,self.sacc_area)[selection[0]]
+        for area in (self.project_area,self.eph_area,self.cno_area,self.accuracy_area,self.sanitize_area,self.relative_area,self.sacc_area,self.overview_area): area.pack_forget()
+        area=(self.project_area,self.eph_area,self.cno_area,self.accuracy_area,self.sanitize_area,self.relative_area,self.sacc_area,self.overview_area)[selection[0]]
         area.pack(side='right',fill='both',expand=True,padx=8,pady=8)
     def clear_previous_results(self):
         """新任务开始前释放旧图窗并清空结果；不删除磁盘导出文件。"""
-        if any(getattr(self,name,False) for name in ('_running','_cno_running','_accuracy_running','_relative_running','_sanitize_running','_sacc_running')):
+        if any(getattr(self,name,False) for name in ('_running','_cno_running','_accuracy_running','_relative_running','_sanitize_running','_sacc_running','_overview_running')):
             messagebox.showinfo('任务进行中','请等待当前计算完成后再开始新计算。')
             return False
         for child in list(self.winfo_children()):
