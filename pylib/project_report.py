@@ -143,12 +143,14 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
                 result = accuracy.evaluate(values, 'dynamic', reference=truth(), tolerance=tolerance)
                 body = '轨迹去除初始位置偏置及逐轴均值；属于相对轨迹误差，不是绝对定位精度。\n\n' + note
                 body += '\n\n' + image(table_figure(accuracy.HEADERS, result, '动态精度统计'), 'accuracy', '动态精度统计表')
-                comparisons = accuracy.compare(result)
+                comparisons = accuracy.compare(result) if len(values) > 1 else []
                 if comparisons:
                     body += '\n\n' + image(table_figure(accuracy.COMPARISON_HEADERS,
                         [row for row, _ in comparisons], '精度对比（误差越小越好）',
                         [tag for _, tag in comparisons]), 'accuracy_comparison', '精度对比表')
                     body += '\n\n绿色：优于 GPS1；红色：劣于 GPS1；灰色：相同或无有效对比。'
+                else:
+                    body += '\n\n仅输入一路 GPS，已输出该路相对真值的完整精度统计，不进行接收机间对比。'
             elif key == 'sacc':
                 from . import sacc_reliability as sacc
                 values, note = adjusted()
