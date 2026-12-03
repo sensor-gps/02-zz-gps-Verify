@@ -8,6 +8,82 @@ import numpy as np
 OUTPUT_DIR = Path(__file__).resolve().parent.parent / 'analysis_output'
 
 
+def decode_satellites(mid, payload):
+    """Decode a checksum-validated NAV-SAT/SVINFO payload for file and live use."""
+    if mid not in (0x30, 0x35) or len(payload) < 8:
+        return None
+    tow = struct.unpack_from('<I', payload)[0]
+    count = payload[5] if mid == 0x35 else payload[4]
+    if tow >= 604800000 or len(payload) < 8 + 12 * count:
+        return None
+    if mid == 0x35 and payload[4] != 1:
+        return None
+    satellites = {}
+    for index in range(count):
+        block = 8 + index * 12
+        if mid == 0x35:
+            key = (payload[block], payload[block + 1])
+            cno = payload[block + 2]
+            used = bool(struct.unpack_from('<I', payload, block + 8)[0] & 8)
+        else:
+            key = payload[block + 1]
+            if payload[block] == 255 or key == 0:
+                continue
+            cno = payload[block + 4]
+            used = bool(payload[block + 2] & 1)
+        satellites[key] = (used, cno)
+    used_values = [cno for used, cno in satellites.values() if used]
+    positive = [cno for cno in used_values if cno > 0]
+    return tow, dict(source='NAV-SAT' if mid == 0x35 else 'NAV-SVINFO',
+                     tracked_count=len(satellites), used_count=len(used_values),
+                     cno_count=len(positive),
+                     mean_cno=float(np.mean(positive)) if positive else np.nan)
+
+
+class SatelliteStream:
+    """Incremental UBX framing; accepts fragmented frames and mixed NMEA data."""
+    def __init__(self):
+        self.buffer = bytearray()
+        self.stats = dict(sat_frames=0, svinfo_frames=0, checksum_errors=0)
+
+    def feed(self, chunk):
+        self.buffer.extend(chunk)
+        records = []
+        while True:
+            start = self.buffer.find(b'\xb5\x62')
+            if start < 0:
+                self.buffer[:] = b'\xb5' if self.buffer.endswith(b'\xb5') else b''
+                break
+            if start:
+                del self.buffer[:start]
+            if len(self.buffer) < 6:
+                break
+            cls, mid, length = struct.unpack_from('<BBH', self.buffer, 2)
+            # NAV-SAT/SVINFO have at most 255 satellite blocks.
+            if cls == 1 and mid in (0x30, 0x35) and length > 8 + 12 * 255:
+                del self.buffer[:2]
+                continue
+            end = length + 8
+            if len(self.buffer) < end:
+                break
+            a = b = 0
+            for value in self.buffer[2:end-2]:
+                a = (a + value) & 255
+                b = (b + a) & 255
+            if self.buffer[end-2:end] != bytes((a, b)):
+                if cls == 1 and mid in (0x30, 0x35):
+                    self.stats['checksum_errors'] += 1
+                del self.buffer[:2]
+                continue
+            if cls == 1 and mid in (0x30, 0x35):
+                decoded = decode_satellites(mid, self.buffer[6:end-2])
+                if decoded is not None:
+                    self.stats['sat_frames' if mid == 0x35 else 'svinfo_frames'] += 1
+                    records.append(decoded)
+            del self.buffer[:end]
+        return records
+
+
 def parse(path):
     """同一历元优先使用 NAV-SAT；不混合两类消息的卫星编号；只保留参与定位卫星数大于 0 的历元。"""
     raw = Path(path).read_bytes()
@@ -35,36 +111,12 @@ def parse(path):
             offset = start + 2
             continue
         payload = raw[start + 6:end - 2]
-        if length < 8:
+        decoded = decode_satellites(mid, payload)
+        if decoded is None:
             continue
-        tow = struct.unpack_from('<I', payload)[0]
-        count = payload[5] if mid == 0x35 else payload[4]
-        if not 0 <= tow < 604800000 or length < 8 + 12 * count:
-            continue
-        if mid == 0x35 and payload[4] != 1:
-            continue
-        source = 'NAV-SAT' if mid == 0x35 else 'NAV-SVINFO'
+        tow, row = decoded
+        source = row['source']
         stats['sat_frames' if mid == 0x35 else 'svinfo_frames'] += 1
-        satellites = {}
-        for index in range(count):
-            block = 8 + index * 12
-            if mid == 0x35:
-                key = (payload[block], payload[block + 1])
-                cno = payload[block + 2]
-                used = bool(struct.unpack_from('<I', payload, block + 8)[0] & 8)
-            else:
-                # SVINFO 的 svid 是协议定义的全局编号；chn=255 表示未分配通道。
-                key = payload[block + 1]
-                if payload[block] == 255 or key == 0:
-                    continue
-                cno = payload[block + 4]
-                used = bool(payload[block + 2] & 1)
-            satellites[key] = (used, cno)
-        used_values = [cno for used, cno in satellites.values() if used]
-        positive = [cno for cno in used_values if cno > 0]
-        row = dict(source=source, tracked_count=len(satellites),
-                   used_count=len(used_values), cno_count=len(positive),
-                   mean_cno=float(np.mean(positive)) if positive else np.nan)
         if tow not in records or source == 'NAV-SAT':
             records[tow] = row
     if not records:
