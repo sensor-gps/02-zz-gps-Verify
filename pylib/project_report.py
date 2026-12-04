@@ -59,7 +59,7 @@ def table_figure(headers, rows, title, tags=None):
 
 def generate(selected, gps_paths, reference_path='', ephemeris_path='', tolerance=200,
              yaw_diff=None, estimate_yaw=True, compensate=True, window=3.,
-             relative_tolerance=60., output=None, progress=lambda message: None):
+             relative_tolerance=60., output=None, progress=lambda message: None, result_sink=None):
     from gps_delay_analyzer import parse_ubx, decimate_pvt_10hz, DELAY_CHANNELS, TWO_GPS_DELAY_CHANNELS
     from .fusion_reference import load
     from . import accuracy_analysis as accuracy
@@ -74,6 +74,12 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
     sections = []
     statuses = []
     cache = {}
+    captured = []
+
+    def table(headers, rows):
+        rows = list(rows)
+        captured.append((list(headers), rows))
+        return globals()['table'](headers, rows)
 
     def image(figure, name, caption):
         assets = destination.parent / (destination.stem + '_assets')
@@ -115,6 +121,7 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
         return values, note
 
     for key in selected:
+        captured = []
         progress('正在执行：' + PROJECTS[key])
         try:
             body = ''
@@ -141,6 +148,7 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
             elif key == 'accuracy':
                 values, note = adjusted()
                 result = accuracy.evaluate(values, 'dynamic', reference=truth(), tolerance=tolerance)
+                captured.append((list(accuracy.HEADERS), list(result)))
                 body = '轨迹去除初始位置偏置及逐轴均值；属于相对轨迹误差，不是绝对定位精度。\n\n' + note
                 body += '\n\n' + image(table_figure(accuracy.HEADERS, result, '动态精度统计'), 'accuracy', '动态精度统计表')
                 comparisons = accuracy.compare(result) if len(values) > 1 else []
@@ -200,6 +208,8 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
             statuses.append((PROJECTS[key], '失败：' + str(exc)))
             sections.append('## ' + PROJECTS[key] + '\n\n执行失败：' + str(exc))
         progress(PROJECTS[key] + '：' + statuses[-1][1])
+        if result_sink is not None:
+            result_sink[key] = {'status': statuses[-1][1], 'tables': list(captured)}
     inputs = [('ULog 真值', reference_path), *[(f'GPS{i}', p) for i, p in enumerate(gps_paths, 1)], ('RTCM', ephemeris_path)]
     text = '# GPS 统筹分析报告\n\n生成时间：' + now.isoformat(timespec='seconds')
     text += '\n\n## 输入文件\n\n' + table(('用途', '路径'), inputs)

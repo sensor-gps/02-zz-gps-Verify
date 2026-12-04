@@ -522,7 +522,67 @@ class App(tk.Tk):
         self.fusion_frame=tk.StringVar(value='local')
         self.north_confirmed=tk.BooleanVar(value=True)
         self.anchor_boot=tk.StringVar(); self.anchor_tow=tk.StringVar()
-        self.load_history(); self.build_overview(); self.protocol('WM_DELETE_WINDOW',self.on_close)
+        self.load_history(); self.build_overview(); self.build_batch(); self.protocol('WM_DELETE_WINDOW',self.on_close)
+    def build_batch(self):
+        from pylib.project_report import PROJECTS
+        self.list.insert('end','压缩包批量分析')
+        self.batch_area=area=ttk.Frame(self)
+        ttk.Label(area,text='每个 ZIP 为一次飞行；自动配对 gps_log.ubx.zip 与 ffc*/ffc_data_log.ulog.zip（兼容 .ulg.zip）。').pack(anchor='w')
+        buttons=ttk.Frame(area);buttons.pack(fill='x',pady=6)
+        ttk.Button(buttons,text='添加压缩包（多选）',command=self.pick_batch).pack(side='left')
+        ttk.Button(buttons,text='添加目录中的 ZIP',command=lambda:self.pick_batch(True)).pack(side='left',padx=6)
+        ttk.Button(buttons,text='移除选中',command=self.remove_batch).pack(side='left')
+        self.batch_files=tk.Listbox(area,height=8,selectmode='extended');self.batch_files.pack(fill='x')
+        checks=ttk.LabelFrame(area,text='选择测试项目（每项独立勾选，默认不选）');checks.pack(fill='x',pady=8)
+        self.batch_checks={}
+        for i,(key,label) in enumerate(PROJECTS.items()):
+            var=tk.BooleanVar(value=False);self.batch_checks[key]=var
+            ttk.Checkbutton(checks,text=label,variable=var).grid(row=i//3,column=i%3,sticky='w',padx=12,pady=5)
+        ttk.Label(area,text='请在上方手动勾选本次批量分析项目。分析参数共用“统筹项目”的设置，可切换到统筹项目调整。\n单路 GPS 执行单路相对精度统计；RTCM 项扫描该次 GPS 原始流。输出包含总报告、每次飞行详情及配对后的原始文件。').pack(anchor='w',pady=8)
+        self.batch_button=ttk.Button(area,text='批量分析并导出汇总报告',command=self.run_batch)
+        self.batch_button.pack(anchor='e',pady=8)
+        self.batch_log=tk.Text(area,height=18,wrap='word');self.batch_log.pack(fill='both',expand=True)
+
+    def pick_batch(self, directory=False):
+        from pathlib import Path
+        if directory:
+            folder=filedialog.askdirectory(title='选择包含飞行 ZIP 的目录')
+            paths=sorted(Path(folder).glob('*.zip')) if folder else []
+        else:
+            paths=filedialog.askopenfilenames(title='选择飞行压缩包',filetypes=[('ZIP 压缩包','*.zip')])
+        existing=set(self.batch_files.get(0,'end'))
+        for path in paths:
+            value=str(Path(path).resolve())
+            if value not in existing:self.batch_files.insert('end',value);existing.add(value)
+
+    def remove_batch(self):
+        for index in reversed(self.batch_files.curselection()):self.batch_files.delete(index)
+
+    def run_batch(self):
+        if not self.clear_previous_results():return
+        try:
+            paths=list(self.batch_files.get(0,'end'))
+            selected=[key for key,var in self.batch_checks.items() if var.get()]
+            if not paths:raise ValueError('请添加飞行 ZIP 压缩包')
+            if not selected:raise ValueError('请在本页勾选至少一个分析项目')
+            options=dict(tolerance=float(self.tol.get()),yaw_diff=parse_optional_float(self.yaw_diff.get(),'固定 yaw_diff'),
+                         estimate_yaw=self.estimate_yaw.get(),compensate=self.accuracy_compensate.get(),
+                         window=float(self.relative_window.get()),relative_tolerance=float(self.relative_tolerance.get()))
+            if any(not np.isfinite(options[k]) or options[k]<0 for k in ('tolerance','relative_tolerance')) or not np.isfinite(options['window']) or options['window']<=0:
+                raise ValueError('容差必须为非负有限值，滑窗必须为正有限值')
+        except Exception as exc:messagebox.showerror('批量分析',str(exc));return
+        self._batch_running=True;self.batch_button.configure(state='disabled');self.batch_log.delete('1.0','end')
+        def progress(message):
+            self.after(0,lambda msg=message:(self.batch_log.insert('end',msg+'\n'),self.batch_log.see('end')))
+        def finish():
+            self._batch_running=False;self.batch_button.configure(state='normal')
+        def worker():
+            try:
+                from pylib.batch_report import generate_batch
+                generate_batch(paths,selected,progress=progress,**options)
+            except Exception as exc:progress('批量分析失败：'+str(exc))
+            finally:self.after(0,finish)
+        threading.Thread(target=worker,daemon=True).start()
     def build_overview(self):
         from pylib.project_report import PROJECTS
         self.list.insert('end','统筹项目')
@@ -579,12 +639,12 @@ class App(tk.Tk):
     def select_project(self,event=None):
         selection=self.list.curselection()
         if not selection: return
-        for area in (self.project_area,self.eph_area,self.cno_area,self.accuracy_area,self.sanitize_area,self.relative_area,self.sacc_area,self.overview_area): area.pack_forget()
-        area=(self.project_area,self.eph_area,self.cno_area,self.accuracy_area,self.sanitize_area,self.relative_area,self.sacc_area,self.overview_area)[selection[0]]
+        for area in (self.project_area,self.eph_area,self.cno_area,self.accuracy_area,self.sanitize_area,self.relative_area,self.sacc_area,self.overview_area,self.batch_area): area.pack_forget()
+        area=(self.project_area,self.eph_area,self.cno_area,self.accuracy_area,self.sanitize_area,self.relative_area,self.sacc_area,self.overview_area,self.batch_area)[selection[0]]
         area.pack(side='right',fill='both',expand=True,padx=8,pady=8)
     def clear_previous_results(self):
         """新任务开始前释放旧图窗并清空结果；不删除磁盘导出文件。"""
-        if any(getattr(self,name,False) for name in ('_running','_cno_running','_accuracy_running','_relative_running','_sanitize_running','_sacc_running','_overview_running')):
+        if any(getattr(self,name,False) for name in ('_running','_cno_running','_accuracy_running','_relative_running','_sanitize_running','_sacc_running','_overview_running','_batch_running')):
             messagebox.showinfo('任务进行中','请等待当前计算完成后再开始新计算。')
             return False
         for child in list(self.winfo_children()):
