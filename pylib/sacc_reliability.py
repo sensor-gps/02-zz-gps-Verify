@@ -105,7 +105,7 @@ def velocity_samples(reference, data, tolerance):
     if not np.isfinite(tolerance) or tolerance < 0:
         raise ValueError('对齐容差必须是非负有限值')
     rt = np.array(sorted(reference), dtype=float)
-    rv = np.array([[reference[t].get(k, np.nan) for k in VELOCITY_KEYS] for t in rt], dtype=float)
+    rv = np.array([[reference[t].get(k, np.nan) for k in VELOCITY_KEYS] for t in rt], dtype=float).reshape(-1, 3)
     truth_ok = np.isfinite(rv).all(1)
     rt, rv = rt[truth_ok], rv[truth_ok]
     if not len(rt):

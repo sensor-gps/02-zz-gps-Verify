@@ -103,6 +103,7 @@ def load(path,anchor_boot='',anchor_tow='',frame='local',north_confirmed=False,g
     if 'using_fake_fusion' in f: valid &= np.asarray(f['using_fake_fusion'])==0
     result={int(round(mapped[i])):{'pos_n':pn[i],'pos_e':pe[i],'pos_d':pd[i],
              'vel_n':vn[i],'vel_e':ve[i],'vel_d':vd[i],
+             'boot_us':float(t[i]),
              'yaw_diff_deg':float(np.rad2deg(yaw_diff[i])), 'speed':float(np.hypot(vn[i],ve[i]))} for i in np.flatnonzero(valid)}
     if not result: raise ValueError('转换后没有有效 fusion 数据')
     return result

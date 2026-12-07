@@ -527,7 +527,7 @@ class App(tk.Tk):
         from pylib.project_report import PROJECTS
         self.list.insert('end','压缩包批量分析')
         self.batch_area=area=ttk.Frame(self)
-        ttk.Label(area,text='每个 ZIP 为一次飞行；自动配对 gps_log.ubx.zip 与 ffc*/ffc_data_log.ulog.zip（兼容 .ulg.zip）。').pack(anchor='w')
+        ttk.Label(area,text='每个 ZIP 为一次飞行；自动配对 GPS/ULog。根据 flystate_inner_state.inner_state=4，额外按起飞前、飞行中、降落后三阶段重算指标并生成对比图。').pack(anchor='w')
         buttons=ttk.Frame(area);buttons.pack(fill='x',pady=6)
         ttk.Button(buttons,text='添加压缩包（多选）',command=self.pick_batch).pack(side='left')
         ttk.Button(buttons,text='添加目录中的 ZIP',command=lambda:self.pick_batch(True)).pack(side='left',padx=6)

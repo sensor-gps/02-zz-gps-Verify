@@ -6,6 +6,33 @@ import zipfile
 
 from .project_report import PROJECTS, generate, table
 
+def detect_flight_phases(ulog_path):
+    """Detect first entry and final exit of FFC inner_state=4."""
+    try:
+        from pyulog import ULog
+        with open(ulog_path, 'rb') as stream:
+            topics = {t.name: t.data for t in ULog(stream).data_list}
+        # Project-specific FFC state: inner_state == 4 means in-flight.
+        t = topics.get('flystate_inner_state')
+        if t is not None and 'timestamp' in t and 'inner_state' in t:
+            ts, state = list(t['timestamp']), list(t['inner_state'])
+            flight = [i for i, value in enumerate(state) if int(value) == 4]
+            if flight:
+                return {'takeoff_us': int(ts[flight[0]]),
+                        'landing_us': int(ts[flight[-1]+1]) if flight[-1]+1 < len(ts) else None,
+                        'source': 'flystate_inner_state.inner_state=4'}
+            return {'takeoff_us': None, 'landing_us': None, 'source': 'flystate_inner_state.inner_state（未出现4）'}
+    except Exception:
+        pass
+    return {'takeoff_us': None, 'landing_us': None, 'source': 'unavailable'}
+
+def phase_label(timestamp_us, phases):
+    takeoff, landing = phases.get('takeoff_us'), phases.get('landing_us')
+    if takeoff is None or timestamp_us < takeoff:
+        return '起飞前'
+    if landing is None or timestamp_us < landing:
+        return '起飞后未降落'
+    return '降落后'
 
 def _unique(values, description):
     values = list(values)
@@ -116,6 +143,7 @@ def generate_batch(archives, selected, output=None, progress=lambda message: Non
         try:
             sources = extract_flight(archive, root / label / 'inputs')
             flight['sources'] = sources
+            flight['phases'] = detect_flight_phases(sources['truth'][0])
             # Each flight has one receiver. RTCM scanning uses its original raw stream.
             flight['report'] = generate(selected, [sources['gps'][0]],
                 reference_path=sources['truth'][0], ephemeris_path=sources['gps'][0],
@@ -132,6 +160,10 @@ def generate_batch(archives, selected, output=None, progress=lambda message: Non
              '## 飞行清单', table(('飞行', '原始压缩包', '结果'),
                  [(f['label'], f['archive'], ('失败：' + f['error']) if 'error' in f else
                    f"[逐项报告]({f['report'].relative_to(root).as_posix()})") for f in flights])]
+    lines += ['## 飞行时段', table(('飞行', '起飞时刻(ULog us)', '降落时刻(ULog us)', '检测来源'),
+        [(f['label'], f.get('phases', {}).get('takeoff_us', '未检测'),
+          f.get('phases', {}).get('landing_us', '未检测'),
+          f.get('phases', {}).get('source', '未检测')) for f in flights])]
     for key in selected:
         lines += ['## ' + PROJECTS[key], table(('飞行', '状态'),
             [(f['label'], f.get('error') or f['results'].get(key, {}).get('status', '未执行')) for f in flights])]
@@ -146,6 +178,10 @@ def generate_batch(archives, selected, output=None, progress=lambda message: Non
             lines.extend(grouped_tables(headers, rows, by_metric=key in ('accuracy', 'relative')))
         if key == 'cno':
             lines.extend(cno_batch_figure(flights, root / '所有飞行载噪比.png'))
+    from .flight_phase_report import generate_phases
+    phase_report = generate_phases(flights, selected, root, options, progress)
+    lines += ['## 按飞行阶段重新计算的指标与对比图',
+              f'[起飞前、飞行中、降落后的独立指标及图表]({phase_report.name})']
     lines.append('## 自动配对来源')
     lines.append(table(('飞行', '用途', '包内来源'), [(f['label'], role, source[1])
                  for f in flights for role, source in f.get('sources', {}).items()]))

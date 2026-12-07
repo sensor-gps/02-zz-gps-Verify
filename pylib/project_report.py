@@ -59,7 +59,8 @@ def table_figure(headers, rows, title, tags=None):
 
 def generate(selected, gps_paths, reference_path='', ephemeris_path='', tolerance=200,
              yaw_diff=None, estimate_yaw=True, compensate=True, window=3.,
-             relative_tolerance=60., output=None, progress=lambda message: None, result_sink=None):
+             relative_tolerance=60., output=None, progress=lambda message: None, result_sink=None,
+             time_range=None, prepared=None):
     from gps_delay_analyzer import parse_ubx, decimate_pvt_10hz, DELAY_CHANNELS, TWO_GPS_DELAY_CHANNELS
     from .fusion_reference import load
     from . import accuracy_analysis as accuracy
@@ -73,7 +74,12 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
     destination = output / ('GPS统筹报告_' + now.strftime('%Y%m%d_%H%M%S_%f') + '.md')
     sections = []
     statuses = []
-    cache = {}
+    cache = dict(prepared or {})
+    def clip(data):
+        if time_range is None:
+            return data
+        lo, hi = time_range
+        return {t:r for t,r in data.items() if (lo is None or t >= lo) and (hi is None or t < hi)}
     captured = []
 
     def table(headers, rows):
@@ -96,7 +102,7 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
             values = []
             for number, path in enumerate(gps_paths, 1):
                 if path.strip():
-                    data = decimate_pvt_10hz(parse_ubx(path))
+                    data = clip(decimate_pvt_10hz(parse_ubx(path)))
                     if not data:
                         raise ValueError(f'GPS{number} 没有有效 NAV-PVT')
                     values.append((number, data))
@@ -117,6 +123,8 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
         if 'adjusted' not in cache:
             cache['adjusted'] = accuracy.compensate_delays(truth(), series()) if compensate else (series(), [])
         values, delays = cache['adjusted']
+        if time_range is not None:
+            values = [(n, clip(data)) for n, data in values]
         note = table(('GPS', 'NE 时延(ms)', '相关系数'), delays) if delays else '未启用时延补偿。'
         return values, note
 
@@ -125,6 +133,11 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
         progress('正在执行：' + PROJECTS[key])
         try:
             body = ''
+            if time_range is not None and key in ('delay','accuracy','sacc'):
+                if len(truth()) < 2:
+                    raise ValueError('该阶段没有足够的有效 ULog 真值（至少需要2点），无法计算相对真值指标')
+                if any(len(data)<2 for _,data in series()):
+                    raise ValueError('该阶段有效 GPS 样本不足2点')
             if key == 'delay':
                 from .gps_timing import estimate_delay, estimate_channel_delay
                 comparisons = []
@@ -138,6 +151,8 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
                 rows = []
                 for title, ref, data, uniform in comparisons:
                     delay, score = estimate_delay(ref, data, uniform_grid_resample=uniform)
+                    if time_range is not None and not np.isfinite(score):
+                        delay = np.nan
                     rows.append((title, 'NE', delay, score, '—'))
                     for channel, label in (TWO_GPS_DELAY_CHANNELS if uniform else DELAY_CHANNELS):
                         if channel.startswith('pos_'):
@@ -168,7 +183,7 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
                 body += '\n\nsAcc 与三维速度残差的一致性；覆盖率目标为 68.27% / 95.45% / 99.73%。'
             elif key == 'relative':
                 from . import relative_accuracy as relative
-                values = [(n, decimate_pvt_10hz(parse_ubx(path, exact_fix=3))) for n, path in enumerate(gps_paths, 1) if path.strip()]
+                values = [(n, clip(decimate_pvt_10hz(parse_ubx(path, exact_fix=3)))) for n, path in enumerate(gps_paths, 1) if path.strip()]
                 if not values:
                     raise ValueError('请填写 GPS 文件路径')
                 bodies = []
@@ -181,7 +196,7 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
                 body = '只使用 fixType=3；局部二次去趋势波动不是绝对测量噪声。\n\n' + '\n\n'.join(bodies)
             elif key == 'cno':
                 from .cno_analysis import analyze, make_figure
-                result = analyze([(n, p) for n, p in enumerate(gps_paths, 1) if p.strip()])
+                result = analyze([(n, p) for n, p in enumerate(gps_paths, 1) if p.strip()], time_range=time_range)
                 rows = []
                 for (n, count, stats), (times, data) in zip(result['summaries'], result['series']):
                     cno = [r['mean_cno'] for r in data if np.isfinite(r['mean_cno'])]

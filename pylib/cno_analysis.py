@@ -144,13 +144,16 @@ def common_series(series):
     return int(lower), int(upper), clipped
 
 
-def analyze(selected):
+def analyze(selected, time_range=None):
     series, summaries = [], []
     for number, path in selected:
         try:
             data, stats = parse(path)
         except ValueError as exc:
             raise ValueError(f'GPS {number}：{exc}') from exc
+        if time_range is not None:
+            lo, hi = time_range
+            data = {t:r for t,r in data.items() if (lo is None or t >= lo) and (hi is None or t < hi)}
         series.append(data)
         summaries.append((number, len(data), stats))
     lower, upper, clipped = common_series(series)
