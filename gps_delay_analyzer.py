@@ -47,7 +47,9 @@ def rotation_description(reference, yaw_diff, estimate):
     return '逐时刻自动（drone_fusion.yaw − fusion_gps.yaw）'
 
 def parse_ubx(path, exact_fix=None):
-    data = open(path, "rb").read(); out = {}
+    with open(path, "rb") as source:
+        data = source.read()
+    out = {}
     i = 0
     while i + 8 <= len(data):
         j = data.find(b"\xb5\x62", i)
@@ -95,11 +97,17 @@ def read_gps_records(path, exact_fix=None):
     records = parse_ubx(path, exact_fix=exact_fix)
     if records:
         return records
+    # UM760 mixed logs carry full N/E/U velocity in proprietary RTCM 4074.
+    # Prefer it to RMC, whose course is often empty at low speeds.
+    from pylib.rtcm4074_navigation import parse as parse_rtcm4074
+    records = parse_rtcm4074(path, exact_fix=exact_fix)
+    if records:
+        return records
     records = parse_text(path)
     if records and exact_fix is not None:
         raise ValueError('NMEA RMC/GGA 不提供 UBX fixType，无法执行限定 fixType=3 的相对精度分析；请提供 NAV-PVT 日志。')
     if not records:
-        raise RuntimeError(f'未提取到校验通过且定位有效的 UBX NAV-PVT 或 NMEA RMC：{path}')
+        raise RuntimeError(f'未提取到校验通过且定位有效的 UBX NAV-PVT、RTCM 4074 或 NMEA RMC：{path}')
     return records
 
 def parse_gps(path):
