@@ -41,7 +41,8 @@ class Measurements:
             self.origin = received
         if tow in self.epochs:
             index = self.epochs[tow]
-            if self.rows[index]['source'] == 'NAV-SAT' and values['source'] != 'NAV-SAT':
+            priority = {'NAV-SAT':3, 'NAV-SIG':2, 'NAV-SVINFO':1}
+            if priority[self.rows[index]['source']] > priority[values['source']]:
                 return
             row = self.rows[index]
             row.update(values)
@@ -79,7 +80,7 @@ def import_csv(path):
                 if (not math.isfinite(row['elapsed_s']) or row['elapsed_s'] < 0
                         or not 0 <= row['itow_ms'] < WEEK_MS
                         or not 0 <= row['cno_count'] <= row['used_count'] <= row['tracked_count'] <= 255
-                        or row['source'] not in ('NAV-SAT', 'NAV-SVINFO')
+                        or row['source'] not in ('NAV-SAT', 'NAV-SIG', 'NAV-SVINFO')
                         or math.isinf(row['mean_cno'])
                         or (math.isfinite(row['mean_cno']) and not 0 < row['mean_cno'] <= 255)
                         or (row['cno_count'] > 0) != math.isfinite(row['mean_cno'])
@@ -109,7 +110,7 @@ class Monitor(tk.Tk):
         self.bytes_received = 0
         self.started = None
         self.last_message = None
-        self.stats = dict(sat_frames=0, svinfo_frames=0, checksum_errors=0)
+        self.stats = dict(sat_frames=0, svinfo_frames=0, sig_frames=0, checksum_errors=0)
         self.port = tk.StringVar()
         self.baud = tk.StringVar(value='115200')
         self.window_s = tk.StringVar(value='300')
@@ -211,7 +212,7 @@ class Monitor(tk.Tk):
         self.data.new_session()
         self.stop_event = threading.Event()
         self.bytes_received = 0
-        self.stats = dict(sat_frames=0, svinfo_frames=0, checksum_errors=0)
+        self.stats = dict(sat_frames=0, svinfo_frames=0, sig_frames=0, checksum_errors=0)
         self.started = self.last_message = time.monotonic()
         self.set_running(True)
         self.status.set('已连接，等待有效 NAV-SAT / NAV-SVINFO 数据…')
@@ -292,7 +293,7 @@ class Monitor(tk.Tk):
         if self.connection:
             now = time.monotonic()
             self.detail.set(f"已接收 {self.bytes_received:,} bytes；NAV-SAT {self.stats['sat_frames']} 帧；"
-                f"NAV-SVINFO {self.stats['svinfo_frames']} 帧；校验失败 {self.stats['checksum_errors']} 帧")
+                f"NAV-SIG {self.stats.get('sig_frames',0)} 帧；NAV-SVINFO {self.stats['svinfo_frames']} 帧；校验失败 {self.stats['checksum_errors']} 帧")
             if now - self.last_message > 5:
                 self.status.set('5 秒未收到有效卫星消息：检查波特率、接线，并启用 UBX NAV-SAT / NAV-SVINFO 输出。')
             else:

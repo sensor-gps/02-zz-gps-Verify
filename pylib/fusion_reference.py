@@ -11,6 +11,8 @@ def load(path,anchor_boot='',anchor_tow='',frame='local',north_confirmed=False,g
     gps=topics.get('sensor_gps',{})
     key=next((k for k in ('iTOW','itow','i_tow','gps_itow','time_of_week') if k in gps),None)
     if gps1 is not None:
+        if not all(np.isfinite([row.get(k,np.nan) for k in ('vel_n','vel_e','vel_d')]).all() for row in gps1.values()):
+            raise ValueError('GPS1 缺少完整三轴速度，无法建立 ULog 身份时间映射。NMEA RMC/GGA 不提供垂直速度；本日志航向为空时也无法恢复 N/E 速度。请用同次记录的 UBX NAV-PVT 作为 GPS1。')
         # Match receiver values, not truth motion: preserve residual GPS latency.
         required=('timestamp','veln','vele','veld','lat','lon')
         if any(k not in gps for k in required): raise ValueError('sensor_gps lacks clock-anchor fields')

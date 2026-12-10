@@ -61,7 +61,7 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
              yaw_diff=None, estimate_yaw=True, compensate=True, window=3.,
              relative_tolerance=60., output=None, progress=lambda message: None, result_sink=None,
              time_range=None, prepared=None):
-    from gps_delay_analyzer import parse_ubx, decimate_pvt_10hz, DELAY_CHANNELS, TWO_GPS_DELAY_CHANNELS
+    from gps_delay_analyzer import read_gps_records, decimate_pvt_10hz, DELAY_CHANNELS, TWO_GPS_DELAY_CHANNELS
     from .fusion_reference import load
     from . import accuracy_analysis as accuracy
     if not selected or any(key not in PROJECTS for key in selected):
@@ -102,7 +102,7 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
             values = []
             for number, path in enumerate(gps_paths, 1):
                 if path.strip():
-                    data = clip(decimate_pvt_10hz(parse_ubx(path)))
+                    data = clip(decimate_pvt_10hz(read_gps_records(path)))
                     if not data:
                         raise ValueError(f'GPS{number} 没有有效 NAV-PVT')
                     values.append((number, data))
@@ -183,7 +183,7 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
                 body += '\n\nsAcc 与三维速度残差的一致性；覆盖率目标为 68.27% / 95.45% / 99.73%。'
             elif key == 'relative':
                 from . import relative_accuracy as relative
-                values = [(n, clip(decimate_pvt_10hz(parse_ubx(path, exact_fix=3)))) for n, path in enumerate(gps_paths, 1) if path.strip()]
+                values = [(n, clip(decimate_pvt_10hz(read_gps_records(path, exact_fix=3)))) for n, path in enumerate(gps_paths, 1) if path.strip()]
                 if not values:
                     raise ValueError('请填写 GPS 文件路径')
                 bodies = []
@@ -200,8 +200,8 @@ def generate(selected, gps_paths, reference_path='', ephemeris_path='', toleranc
                 rows = []
                 for (n, count, stats), (times, data) in zip(result['summaries'], result['series']):
                     cno = [r['mean_cno'] for r in data if np.isfinite(r['mean_cno'])]
-                    rows.append((n, count, len(times), np.mean(cno) if cno else np.nan, np.mean([r['used_count'] for r in data]), stats['checksum_errors']))
-                body = f"公共 iTOW 范围：{result['lower']}～{result['upper']} ms。\n\n" + table(('GPS', '有效历元', '公共范围历元', '平均C/N0(dB-Hz)', '平均使用卫星数', '校验失败帧'), rows)
+                    rows.append((n, count, len(times), np.mean(cno) if cno else np.nan, np.mean([r.get('satellite_count', r['used_count']) for r in data]), stats['checksum_errors'], stats.get('basis', '参与定位卫星')))
+                body = f"公共 iTOW 范围：{result['lower']}～{result['upper']} ms。\n\n" + table(('GPS', '有效卫星历元', '公共范围历元', '平均C/N0(dB-Hz)', '平均统计卫星数', '校验失败帧', '统计口径'), rows)
                 from matplotlib import rc_context
                 with rc_context({'font.sans-serif': ['Microsoft YaHei', 'SimHei', 'DejaVu Sans'],
                                  'axes.unicode_minus': False}):

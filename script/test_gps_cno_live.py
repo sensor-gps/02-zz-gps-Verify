@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gps_cno_live import Measurements, export_csv, import_csv
-from pylib.cno_analysis import SatelliteStream, parse
+from pylib.cno_analysis import SatelliteStream, parse, decode_satellites
 
 
 def frame(tow=1000, mid=0x35, used=True, cnos=(30, 40, 0)):
@@ -34,6 +34,52 @@ def frame(tow=1000, mid=0x35, used=True, cnos=(30, 40, 0)):
 
 
 class CnoLiveTests(unittest.TestCase):
+    def test_nav_sig_offsets_used_flags_and_satellite_deduplication(self):
+        payload = bytearray(8 + 16 * 5)
+        struct.pack_into('<I', payload, 0, 2000)
+        payload[5] = 5
+        # Same SV in two constellations remains distinct; unused signals excluded.
+        for i, (gnss, sv, cno, flags) in enumerate(((0,1,30,8),(0,1,42,16),
+                (0,1,55,0),(3,1,20,32),(0,2,0,8))):
+            pos = 8 + i * 16
+            payload[pos:pos+4] = bytes((gnss, sv, i, 0))
+            struct.pack_into('<h', payload, pos+4, -123)
+            payload[pos+6] = cno
+            struct.pack_into('<H', payload, pos+10, flags)
+        tow, row = decode_satellites(0x43, payload)
+        self.assertEqual(tow, 2000)
+        self.assertEqual((row['tracked_count'], row['used_count'], row['cno_count']), (3,3,2))
+        self.assertEqual(row['mean_cno'], 31)
+        self.assertIsNone(decode_satellites(0x43, payload[:-1]))
+        payload[4] = 1
+        self.assertIsNone(decode_satellites(0x43, payload))
+        payload[4] = 0
+        body = struct.pack('<BBH',1,0x43,len(payload)) + payload
+        a = b = 0
+        for v in body:
+            a = (a+v) & 255; b = (b+a) & 255
+        sig = bytes((181,98)) + body + bytes((a,b))
+        bad = sig[:-1] + bytes((sig[-1]^1,))
+        decoder = SatelliteStream()
+        decoded = []
+        for byte in bad + sig:
+            decoded.extend(decoder.feed(bytes((byte,))))
+        self.assertEqual(decoded, [(tow,row)])
+        self.assertEqual(decoder.stats['sig_frames'],1)
+        self.assertEqual(decoder.stats['checksum_errors'],1)
+        store = Measurements()
+        store.add(tow,row,received=1.)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'sig.csv'
+            export_csv(path,store.rows)
+            self.assertEqual(import_csv(path),store.rows)
+            path = Path(folder)/'mixed.ubx'
+            path.write_bytes(sig + frame(tow=2000,cnos=(50,)) + sig)
+            data, stats = parse(path)
+        self.assertEqual(data[2000]['source'],'NAV-SAT')
+        self.assertEqual(data[2000]['mean_cno'],50)
+        self.assertEqual(stats['sig_frames'],2)
+
     def test_fragmentation_checksum_and_mean(self):
         bad = bytearray(frame())
         bad[-1] ^= 1

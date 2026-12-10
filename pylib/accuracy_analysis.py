@@ -40,6 +40,8 @@ def static_errors(data, lat, lon, alt):
 
 
 def velocity_errors(reference, data, tolerance):
+    if not any(np.isfinite([r.get(k, np.nan) for k in ('vel_n', 'vel_e', 'vel_d')]).all() for r in data.values()):
+        raise ValueError('GPS 日志缺少完整三轴速度，无法计算当前动态精度指标。NMEA RMC/GGA 仅提供水平速率/可选航向，不提供垂直速度；不能将缺失值当作零。')
     if not np.isfinite(tolerance) or tolerance < 0:
         raise ValueError('对齐容差必须是非负有限值')
     rt = np.array(sorted(reference),dtype=float)

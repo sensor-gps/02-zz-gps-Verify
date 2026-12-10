@@ -11,8 +11,11 @@ import numpy as np
 
 try:
     import matplotlib.pyplot as plt
-except ImportError:
+except Exception as exc:
+    MATPLOTLIB_IMPORT_ERROR = exc
     plt = None
+else:
+    MATPLOTLIB_IMPORT_ERROR = None
 
 FIELDS = ("lat", "lon", "alt", "vel_n", "vel_e", "vel_d", "speed", "heading", "hacc", "vacc", "sacc", "num_sv")
 DELAY_CHANNELS = (('vel_n','速度 N'),('vel_e','速度 E'),('vel_d','速度 D'),('speed','水平速度'),
@@ -85,28 +88,23 @@ def parse_ubx(path, exact_fix=None):
     return out
 
 def parse_text(path):
-    out = {}; raw = open(path, "rb").read()
-    for m in re.finditer(rb"\$(G[PN]RMC|G[PN]GGA),([^*\r\n]*)", raw):
-        typ, s = m.group(1).decode(), m.group(2).decode(errors="ignore"); a = s.split(',')
-        try:
-            if typ.endswith("RMC") and len(a) >= 9 and a[1] and a[2] == 'A':
-                tow = int(float(a[1])*1000); lat = float(a[2][:2])+float(a[2][2:])/60; lon = float(a[4][:3])+float(a[4][3:])/60
-                if a[3]=='S': lat=-lat
-                if a[5]=='W': lon=-lon
-                _add(out,tow,lat=lat,lon=lon,speed=float(a[6])*0.514444,heading=float(a[7] or 0))
-            elif typ.endswith("GGA") and len(a) >= 9 and a[0]:
-                tow=int(float(a[0])*1000); lat=float(a[1][:2])+float(a[1][2:])/60; lon=float(a[3][:3])+float(a[3][3:])/60
-                if a[2]=='S': lat=-lat
-                if a[4]=='W': lon=-lon
-                _add(out,tow,lat=lat,lon=lon,alt=float(a[8] or 0),num_sv=int(a[6] or 0))
-        except (ValueError, IndexError): pass
-    return out
+    from pylib.nmea_navigation import parse
+    return parse(path)
+
+def read_gps_records(path, exact_fix=None):
+    records = parse_ubx(path, exact_fix=exact_fix)
+    if records:
+        return records
+    records = parse_text(path)
+    if records and exact_fix is not None:
+        raise ValueError('NMEA RMC/GGA 不提供 UBX fixType，无法执行限定 fixType=3 的相对精度分析；请提供 NAV-PVT 日志。')
+    if not records:
+        raise RuntimeError(f'未提取到校验通过且定位有效的 UBX NAV-PVT 或 NMEA RMC：{path}')
+    return records
 
 def parse_gps(path):
     # .log 也可能是混合 UBX 二进制日志，不能仅按扩展名判断。
-    records=parse_ubx(path)
-    if not records:
-        raise RuntimeError(f'未提取到校验通过且定位有效的 UBX NAV-PVT：{path}')
+    records=read_gps_records(path)
     export_dir=os.path.join(os.path.dirname(os.path.abspath(__file__)), 'analysis_output')
     os.makedirs(export_dir,exist_ok=True)
     # 接收机内部可能以 50 Hz 重复输出同一 PVT；原始导航解算频率按 10 Hz
@@ -383,7 +381,7 @@ class App(tk.Tk):
             name=tk.StringVar(); self.cno_labels.append(name)
             ttk.Label(self.cno_area,text='图例名称').grid(row=i,column=3,padx=(8,2))
             ttk.Entry(self.cno_area,textvariable=name,width=18).grid(row=i,column=4,sticky='ew')
-        ttk.Label(self.cno_area,text='自动解析 NAV-SAT / NAV-SVINFO；同一 iTOW 优先使用 NAV-SAT。\n只统计参与定位卫星数大于 0 的历元，比较参与定位卫星数及有效 C/N0 的算术平均值；不需要真值文件。\n多路时取所有文件公共 iTOW 时间范围，各路按自身历元绘制；不做对齐、插值或外推。').grid(row=4,column=0,columnspan=5,sticky='w',padx=8,pady=8)
+        ttk.Label(self.cno_area,text='自动解析 UBX NAV-SAT / NAV-SIG / NAV-SVINFO；NAV-SIG 按卫星去重，取最大使用信号 C/N0。\n无上述消息时解析 RTCM MSM4/5/6/7；RTCM 为观测卫星口径，不含 GLONASS/NavIC，不等同于参与定位卫星。\n多路取公共 iTOW 时间范围，各路按自身历元绘制；不做对齐、插值或外推。').grid(row=4,column=0,columnspan=5,sticky='w',padx=8,pady=8)
         self.cno_button=ttk.Button(self.cno_area,text='开始分析并导出图片',command=self.run_cno)
         self.cno_button.grid(row=5,column=1,sticky='e',pady=8)
         self.cno_log=tk.Text(self.cno_area,height=16)
@@ -694,7 +692,7 @@ class App(tk.Tk):
         def worker():
             try:
                 from pylib.relative_accuracy import analyze,analyze_single
-                data=[parse_ubx(path,exact_fix=3) for _,path in selected]
+                data=[read_gps_records(path,exact_fix=3) for _,path in selected]
                 if interval is not None:
                     origin=min(min(d) for d in data)
                     data=[{t:r for t,r in d.items() if interval[0]*1000 <= t-origin <= interval[1]*1000} for d in data]
@@ -860,7 +858,9 @@ class App(tk.Tk):
         if getattr(self,'_cno_running',False): return
         if not self.clear_previous_results():return
         try:
-            if plt is None: raise ValueError('请先安装 matplotlib')
+            if plt is None:
+                detail = f'（{MATPLOTLIB_IMPORT_ERROR}）' if MATPLOTLIB_IMPORT_ERROR else ''
+                raise ValueError(f'当前 Python 环境无法加载 matplotlib{detail}。请运行仓库中的 run_gps_verify.cmd 安装/启动。')
             selected=[(i+1,v.get().strip()) for i,v in enumerate(self.cno_gps) if v.get().strip()]
             labels={number:self.cno_labels[number-1].get().strip() or os.path.basename(path) for number,path in selected}
             if not selected: raise ValueError('请至少选择一路 GPS 原始文件')
@@ -879,8 +879,8 @@ class App(tk.Tk):
                 self.cno_log.insert('end',f'公共时间范围：{lower}～{upper} ms，跨度 {(upper-lower)/1000:.1f} s\n')
                 for (number,count,stats),(times,rows) in zip(result['summaries'],result['series']):
                     values=[r['mean_cno'] for r in rows if np.isfinite(r['mean_cno'])]
-                    self.cno_log.insert('end',f'GPS {number}：参与定位历元 {count} 个，公共范围内 {len(times)} 个；SAT={stats["sat_frames"]} 帧，SVINFO={stats["svinfo_frames"]} 帧，校验失败={stats["checksum_errors"]} 帧\n')
-                    if values: self.cno_log.insert('end',f'  公共范围内平均 C/N0={np.mean(values):.2f} dB-Hz；平均使用卫星数={np.mean([r["used_count"] for r in rows]):.2f}\n')
+                    self.cno_log.insert('end',f'GPS {number}：有效卫星历元 {count} 个，公共范围内 {len(times)} 个；SAT={stats["sat_frames"]} 帧，SIG={stats.get("sig_frames",0)} 帧，SVINFO={stats["svinfo_frames"]} 帧，校验失败={stats["checksum_errors"]} 帧\n')
+                    if values: self.cno_log.insert('end',f'  公共范围内平均 C/N0={np.mean(values):.2f} dB-Hz；平均统计卫星数={np.mean([r.get("satellite_count", r["used_count"]) for r in rows]):.2f}；口径={cno_analysis.statistics_basis(rows[0])}；MSM={stats.get("msm_frames", 0)} 帧\n')
                     else: self.cno_log.insert('end','  参与定位但没有 C/N0>0 的有效卫星数据。\n')
                 image_path,csv_path=cno_analysis.show(self,result,labels=labels)
                 self.cno_log.insert('end',f'图片已保存：{image_path}\n数据已保存：{csv_path}\n')
@@ -961,7 +961,9 @@ class App(tk.Tk):
         threading.Thread(target=lambda:self._run(interval),daemon=True).start()
     def _run(self, interval=None):
         try:
-            if plt is None: raise RuntimeError('请先安装 matplotlib：pip install matplotlib')
+            if plt is None:
+                detail = f'（{MATPLOTLIB_IMPORT_ERROR}）' if MATPLOTLIB_IMPORT_ERROR else ''
+                raise RuntimeError(f'当前 Python 环境无法加载 matplotlib{detail}。请运行仓库中的 run_gps_verify.cmd。')
             ref_path=self.ref.get().strip()
             if ref_path and not ref_path.lower().endswith(('.ulg','.ulog')):
                 raise ValueError('?? GPS ??????? ULog ?????? .ulg ????? ffc.csv ??????')
